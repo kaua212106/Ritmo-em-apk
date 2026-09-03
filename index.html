@@ -46,6 +46,7 @@
     .native-status{display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border-radius:999px;border:1px solid var(--border);font-size:.78rem;font-weight:800}.native-status.on{background:#17352f;border-color:#346a5e;color:#c9ffe9}.native-status.off{background:#351a26;border-color:#693248;color:#ffd0d9}
     .site-add{display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px}.site-row{display:flex;align-items:center;gap:10px;padding:10px 11px;border:1px solid var(--border);border-radius:13px;background:#0b1728}.site-row .main{flex:1;min-width:0}.site-row b{display:block;overflow:hidden;text-overflow:ellipsis}.site-row button{flex:0 0 auto}.native-only-note{margin:10px 0 0}.vpn-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
     .blocked-list-lock{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px;border:1px solid var(--border);border-radius:14px;background:#0b1728}.blocked-list-lock .main{flex:1;min-width:0}.blocked-list-head{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center}.blocked-list-meta{margin:8px 2px 10px}.blocked-list-shield{font-size:1.15rem}.blocked-list-empty{padding:12px;border:1px solid var(--border);border-radius:13px;background:#0b1728}.blocked-list-lock button{white-space:nowrap}
+    .record-card{position:relative;overflow:hidden;padding:20px}.record-card:after{content:'★';position:absolute;right:16px;top:10px;font-size:3.4rem;opacity:.08}.record-number{font-size:3.1rem;font-weight:950;line-height:1;letter-spacing:-2px;margin-top:7px}.record-unit{font-size:.85rem;color:var(--muted);font-weight:800}.stats-summary{grid-template-columns:repeat(2,minmax(0,1fr))}.stat-card{min-height:100px;display:flex;flex-direction:column;justify-content:space-between}.stat-card .big{margin-top:8px}.stat-sub{font-size:.72rem;color:var(--muted);margin-top:4px}
 
     .auth-gate{position:fixed;z-index:2200;inset:0;display:none;align-items:center;justify-content:center;padding:18px;background:rgba(3,10,18,.72);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px)}.auth-gate.open{display:flex}.auth-card{width:min(410px,calc(100vw - 32px));max-height:calc(100dvh - 36px);overflow:auto;padding:22px;background:linear-gradient(180deg,rgba(21,36,58,.99),rgba(12,24,40,.99));border:1px solid #31506f;border-radius:24px;box-shadow:0 24px 80px #000b,0 0 0 1px rgba(116,225,189,.05)}.auth-logo{width:58px;height:58px;margin:0 auto 13px}.auth-card h2{text-align:center;margin:0 0 5px;font-size:1.4rem}.auth-card .intro{text-align:center;color:var(--muted);margin:0 0 16px;font-size:.88rem;line-height:1.45}.auth-card label{margin-top:10px}.auth-card input{background:#091526;border-color:#2a405d}.auth-links{display:flex;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:12px}.auth-msg{min-height:20px;text-align:center;margin:11px 0 0}.auth-msg.ok{color:#bff7df}.auth-msg.err{color:#ffd0d9}.cloud-line{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border)}.cloud-line:last-child{border-bottom:0}.cloud-email{font-weight:800;overflow-wrap:anywhere}.cloud-status{font-size:.8rem;color:var(--muted)}.cloud-status.good{color:#bff7df}.cloud-status.warn{color:#ffe7a2}.backup-summary{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0}.backup-stat{padding:11px;border:1px solid var(--border);border-radius:13px;background:#0b1728}.backup-stat b{display:block;font-size:1.1rem}.backup-actions{display:grid;gap:8px}.sync-badge{display:inline-flex;padding:6px 9px;border-radius:999px;border:1px solid var(--border);font-size:.76rem;font-weight:800}.sync-badge.on{color:#c9ffe9;border-color:#346a5e;background:#17352f}.sync-badge.off{color:#ffe7a2;border-color:#695628;background:#352c18}
     @media(max-width:520px){.site-add{grid-template-columns:1fr}.vpn-actions{grid-template-columns:1fr}}
@@ -154,7 +155,23 @@
 </section>
 
 <section id="stats" class="page">
-  <div class="section"><h2>Progresso</h2></div><div class="grid two"><div class="card"><div class="tiny">Dias dentro da meta</div><div id="goodDays" class="big">0</div></div><div class="card"><div class="tiny">Vontades superadas</div><div id="wins" class="big">0</div></div></div>
+  <div class="section"><h2>Progresso</h2></div>
+  <div class="card record-card">
+    <div class="tiny">🏆 Recorde pessoal</div>
+    <div><span id="personalBest" class="record-number">0</span> <span class="record-unit">dias</span></div>
+    <div id="personalBestInfo" class="stat-sub">Maior período sem deslize encontrado no seu histórico.</div>
+  </div>
+
+  <div class="section"><h2>Contador geral</h2></div>
+  <div class="grid stats-summary">
+    <div class="card stat-card"><div class="tiny">⏱ Tempo atual</div><div><div id="statsCurrentDays" class="big">0</div><div class="stat-sub">dias desde o último deslize</div></div></div>
+    <div class="card stat-card"><div class="tiny">✓ Dias dentro da meta</div><div><div id="goodDays" class="big">0</div><div class="stat-sub">dias positivos registrados</div></div></div>
+    <div class="card stat-card"><div class="tiny">↺ Dias com deslize</div><div><div id="slipDays" class="big">0</div><div class="stat-sub">conta cada dia apenas uma vez</div></div></div>
+    <div class="card stat-card"><div class="tiny">⚡ Vontades superadas</div><div><div id="wins" class="big">0</div><div class="stat-sub">vitórias registradas</div></div></div>
+    <div class="card stat-card"><div class="tiny">▥ Dias acompanhados</div><div><div id="trackedDays" class="big">0</div><div class="stat-sub">dias com algum registro</div></div></div>
+    <div class="card stat-card"><div class="tiny">📝 Registros totais</div><div><div id="totalLogs" class="big">0</div><div class="stat-sub">todos os registros salvos</div></div></div>
+  </div>
+
   <div class="card" style="margin-top:12px"><h3>Últimos 7 dias</h3><div id="chart" class="chart"></div></div>
   <div class="card" style="margin-top:12px"><h3>Gatilhos mais frequentes</h3><div id="triggers" class="list"></div></div>
   <div class="card" style="margin-top:12px"><h3>Últimos 35 dias</h3><div id="calendar" class="calendar"></div><p class="tiny">Verde = dentro da meta · Rosa = deslize registrado.</p></div>
@@ -337,7 +354,25 @@ function renderRecent(){const arr=[...data.logs].sort((a,b)=>(b.date+b.createdAt
 function logItem(x){const names={success:'Dentro da meta',slip:'Deslize',urge:'Vontade superada'},t={both:'Conteúdo e hábito',a:'Conteúdo',b:'Hábito',none:'—'},auto=x.auto?' · Automático':'';return `<div class="item"><div class="main"><b>${names[x.type]||x.type} · ${x.date.split('-').reverse().join('/')}${auto}</b><p>${t[x.target]||'—'}${x.trigger?' · '+esc(x.trigger):''}${x.feeling?' · '+esc(x.feeling):''}</p></div><button class="close" onclick="removeLog(${x.id})">×</button></div>`}
 function renderHistory(){const arr=[...data.logs].sort((a,b)=>(b.date+b.createdAt).localeCompare(a.date+a.createdAt));history.innerHTML=arr.length?arr.map(logItem).join(''):'<div class="card"><span class="muted">Nenhum registro ainda.</span></div>'}
 function renderPlan(){planMode.value=data.plan.mode;goalA.value=data.plan.goalA;goalB.value=data.plan.goalB;reason.value=data.plan.reason;action1.value=data.plan.action1;action2.value=data.plan.action2;action3.value=data.plan.action3}
-function renderStats(){goodDays.textContent=totalGoodDays();wins.textContent=data.logs.filter(x=>x.type==='urge').length;let vals=[];for(let i=6;i>=0;i--){let d=new Date();d.setDate(d.getDate()-i);let day=ymd(d),n=data.logs.filter(x=>x.date===day&&x.type==='slip').length;vals.push({day,n,label:['D','S','T','Q','Q','S','S'][d.getDay()]})}let max=Math.max(1,...vals.map(x=>x.n));chart.innerHTML=vals.map(x=>`<div class="bar" title="${x.n} registro(s)" style="height:${Math.max(4,(x.n/max)*100)}%"><small>${x.label}</small></div>`).join('');
+function uniqueLogDays(){return [...new Set(data.logs.map(x=>x.date).filter(Boolean))]}
+function slipDayCount(){return new Set(data.logs.filter(x=>x.type==='slip').map(x=>x.date)).size}
+function personalBestStreak(){
+  const today=ymd(),slipSet=new Set(data.logs.filter(x=>x.type==='slip'&&x.date&&x.date<=today).map(x=>x.date));
+  const dates=data.logs.map(x=>x.date).filter(x=>x&&x<=today);
+  let start='';
+  if(dates.length)start=dates.sort()[0];
+  else if(data.profile.lastDate)start=data.profile.lastDate;
+  if(!start)return 0;
+  let d=parseDay(start),best=0,current=0,guard=0;
+  while(ymd(d)<=today&&guard<36600){
+    const day=ymd(d);
+    if(slipSet.has(day)||(!dates.length&&day===data.profile.lastDate)){current=0}
+    else{current++;if(current>best)best=current}
+    d.setDate(d.getDate()+1);guard++;
+  }
+  return Math.max(best,daysSinceLast());
+}
+function renderStats(){const best=personalBestStreak(),current=daysSinceLast(),tracked=uniqueLogDays().length,slips=slipDayCount();personalBest.textContent=best;personalBestInfo.textContent=best===current&&best>0?'Seu recorde está acontecendo agora. Continue.':'Maior período sem deslize encontrado em todo o histórico salvo.';statsCurrentDays.textContent=current;goodDays.textContent=totalGoodDays();slipDays.textContent=slips;wins.textContent=data.logs.filter(x=>x.type==='urge').length;trackedDays.textContent=tracked;totalLogs.textContent=data.logs.length;let vals=[];for(let i=6;i>=0;i--){let d=new Date();d.setDate(d.getDate()-i);let day=ymd(d),n=data.logs.filter(x=>x.date===day&&x.type==='slip').length;vals.push({day,n,label:['D','S','T','Q','Q','S','S'][d.getDay()]})}let max=Math.max(1,...vals.map(x=>x.n));chart.innerHTML=vals.map(x=>`<div class="bar" title="${x.n} registro(s)" style="height:${Math.max(4,(x.n/max)*100)}%"><small>${x.label}</small></div>`).join('');
 const map={};data.logs.filter(x=>x.type==='slip').forEach(x=>map[x.trigger]=(map[x.trigger]||0)+1);const sorted=Object.entries(map).sort((a,b)=>b[1]-a[1]).slice(0,6);triggers.innerHTML=sorted.length?sorted.map(([k,v])=>`<div class="item"><div class="main"><b>${esc(k)}</b><p>${v} vez(es)</p></div></div>`).join(''):'<div class="item"><div class="main">Ainda não há dados suficientes.</div></div>';
 calendar.innerHTML='';for(let i=34;i>=0;i--){let d=new Date();d.setDate(d.getDate()-i);let day=ymd(d),logs=data.logs.filter(x=>x.date===day),cls=logs.some(x=>x.type==='slip')?'slip':logs.some(x=>x.type==='success'||x.type==='urge')?'ok':'';calendar.innerHTML+=`<div class="day ${cls}" title="${day}">${d.getDate()}</div>`}}
 function applySettings(){discreet.checked=!!data.settings.discreet;autoSuccess.checked=data.settings.autoSuccess!==false;pinEnabled.checked=!!data.settings.pinEnabled;pinBox.classList.toggle('hide',!data.settings.pinEnabled);title.textContent=data.settings.discreet?'Rotina':'Ritmo';document.title=data.settings.discreet?'Rotina':'Ritmo';startDateInfo.textContent=data.profile.lastDate?'Último dia: '+data.profile.lastDate.split('-').reverse().join('/'):'Defina quando começou.';updateBlockerPinUi()}
