@@ -190,7 +190,7 @@
   <div class="section"><h2>Bloqueio de sites</h2></div>
   <div class="card" id="nativeBlockerCard">
     <div class="metric"><div><div class="tiny">Proteção do Android</div><div style="margin-top:5px"><span id="nativeVpnStatus" class="native-status off">Desativada</span></div></div><button id="nativeVpnButton" class="btn primary" onclick="toggleNativeBlocker()">Ativar proteção</button></div>
-    <p class="tiny native-only-note">A VPN local bloqueia pelo DNS e usa uma camada de IP dinâmica apenas para tentativas recentes. Assim, listas grandes não sobrecarregam a conexão. Ela roda separada da tela do Ritmo e não depende da Acessibilidade. O tráfego não é enviado para um servidor do Ritmo.</p>
+    <p class="tiny native-only-note">A VPN local usa bloqueio preciso por domínio: apenas os sites cadastrados e seus subdomínios são bloqueados. Ela não bloqueia IPs compartilhados, evitando afetar sites legítimos que usam a mesma CDN. O tráfego normal não passa por um servidor do Ritmo.</p>
     <div class="switch"><div><b>Proteção contra impulso</b><div id="blockerPinStatus" class="tiny">Crie um PIN para dificultar a desativação e a remoção de sites.</div></div><button id="blockerPinButton" class="btn" onclick="openBlockerPinSetup()">Criar PIN</button></div>
     <label>Adicionar domínio</label>
     <div class="site-add"><input id="blockedDomainInput" inputmode="url" placeholder="Ex.: instagram.com"><button class="btn" onclick="addBlockedDomain()">＋ Adicionar</button></div>
@@ -438,7 +438,7 @@ function refreshNativeBlocker(){
   }
   let active=false,sites=[];try{active=!!window.RitmoAndroid.isVpnActive();sites=JSON.parse(window.RitmoAndroid.getBlockedSites()||'[]')}catch(e){}
   blockedSitesCache=Array.isArray(sites)?sites:[];
-  status.textContent=active?'Ativada • DNS + IP dinâmico':'Desativada';status.className='native-status '+(active?'on':'off');btn.textContent=active?'Desativar proteção':'Ativar proteção';btn.classList.toggle('danger',active);btn.classList.toggle('primary',!active);
+  status.textContent=active?'Ativada • DNS preciso':'Desativada';status.className='native-status '+(active?'on':'off');btn.textContent=active?'Desativar proteção':'Ativar proteção';btn.classList.toggle('danger',active);btn.classList.toggle('primary',!active);
   renderBlockedSitesPrivacy();
 }
 function updateBlockerPinUi(){const b=document.getElementById('blockerPinButton'),s=document.getElementById('blockerPinStatus');if(!b||!s)return;const set=!!data.settings.blockerPin;b.textContent=set?'Alterar PIN':'Criar PIN';s.textContent=set?'PIN configurado. Ele protege a visualização da lista e, com 10 segundos de espera, a desativação, remoção de sites e limpeza de dados.':'Crie um PIN para proteger a lista e dificultar a desativação e a remoção de sites.'}

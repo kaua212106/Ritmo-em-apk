@@ -5,6 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
@@ -12,7 +16,6 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.Settings;
 
-import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -20,32 +23,20 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * VPN local do Ritmo.
+ * Ritmo VPN - modo preciso.
  *
- * Ela funciona em split-tunnel: somente o DNS interno do Ritmo e os IPs
- * associados aos domínios bloqueados entram no túnel. O restante da Internet
- * continua saindo normalmente pelo Android, sem ser enviado a nenhum servidor
- * do Ritmo.
- *
- * O bloqueio tem duas camadas:
- * 1) DNS: consultas para domínios bloqueados recebem NXDOMAIN.
- * 2) IP: o serviço resolve os domínios bloqueados por conta própria e cria
- *    rotas /32 e /128 para os IPs encontrados. Pacotes para esses IPs são
- *    capturados e descartados, o que também ajuda quando o navegador usa cache
- *    ou DNS Seguro/DoH.
+ * Apenas o DNS interno do Ritmo entra no túnel. O tráfego normal dos apps não
+ * passa pela VPN, portanto um IP compartilhado por vários sites nunca é
+ * bloqueado por engano. Domínios cadastrados (e seus subdomínios) recebem
+ * NXDOMAIN; todo o restante é resolvido normalmente.
  */
 public class DnsBlockVpnService extends VpnService {
     public static final String ACTION_START = "com.kaua.ritmo.START_BLOCKER";
@@ -59,47 +50,16 @@ public class DnsBlockVpnService extends VpnService {
 
     private static final String CHANNEL_ID = "ritmo_blocker";
     private static final int NOTIFICATION_ID = 41;
-    private static final long ROUTE_REFRESH_MS = 15L * 60L * 1000L;
-    private static final int MAX_DYNAMIC_ROUTES = 48;
-    private static final int MAX_RECENT_DOMAINS = 12;
-    private static final String RESOLVER_BLOCK_MARKER = "__ritmo_resolver__";
-    private static final String[] PUBLIC_RESOLVER_IPS = new String[]{
-            "1.1.1.1", "1.0.0.1",
-            "8.8.8.8", "8.8.4.4",
-            "9.9.9.9", "149.112.112.112",
-            "94.140.14.14", "94.140.15.15",
-            "2606:4700:4700::1111", "2606:4700:4700::1001",
-            "2001:4860:4860::8888", "2001:4860:4860::8844",
-            "2620:fe::fe", "2620:fe::9"
-    };
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger generation = new AtomicInteger(0);
-    private final SecureRandom random = new SecureRandom();
-    private final Map<String, Long> recentDynamicResolve = new ConcurrentHashMap<>();
-    private final Object dynamicRouteLock = new Object();
-    private final LinkedHashMap<String, String> dynamicRouteCache = new LinkedHashMap<>();
-    private final LinkedHashSet<String> recentRouteDomains = new LinkedHashSet<>();
 
     private volatile boolean intentionalStop;
-    private volatile boolean rebuilding;
+    private volatile boolean establishing;
     private volatile ParcelFileDescriptor tun;
     private volatile Thread worker;
-    private volatile Thread resolverWorker;
     private volatile long lastOverlayAt;
     private volatile String lastOverlayDomain = "";
-
-    private volatile Map<String, String> ipToDomain = new LinkedHashMap<>();
-
-    private final Runnable periodicRefresh = new Runnable() {
-        @Override
-        public void run() {
-            if (!intentionalStop && BlocklistStore.isProtectionEnabled(DnsBlockVpnService.this)) {
-                refreshRecentRoutesAsync();
-                mainHandler.postDelayed(this, ROUTE_REFRESH_MS);
-            }
-        }
-    };
 
     @Override
     public void onCreate() {
@@ -114,7 +74,6 @@ public class DnsBlockVpnService extends VpnService {
         if (ACTION_STOP.equals(action)) {
             intentionalStop = true;
             BlocklistStore.setProtectionEnabled(this, false);
-            mainHandler.removeCallbacks(periodicRefresh);
             stopVpnInternal();
             stopSelf();
             return START_NOT_STICKY;
@@ -129,17 +88,16 @@ public class DnsBlockVpnService extends VpnService {
         BlocklistStore.setProtectionEnabled(this, true);
         startInForeground();
 
-        if (ACTION_REBUILD.equals(action)) rebuildVpnAsync();
-        else if (tun == null) rebuildVpnAsync();
+        // Alterar a lista não exige reconstruir a VPN. A lista é consultada em
+        // tempo real e isso evita quedas rápidas da VPN sempre ativa.
+        if (tun == null) establishVpnAsync();
 
-        mainHandler.removeCallbacks(periodicRefresh);
-        mainHandler.postDelayed(periodicRefresh, ROUTE_REFRESH_MS);
         return START_STICKY;
     }
 
     private void startInForeground() {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
                     "Bloqueio de sites",
@@ -163,7 +121,7 @@ public class DnsBlockVpnService extends VpnService {
 
         Notification notification = builder
                 .setContentTitle("Ritmo protegendo sua navegação")
-                .setContentText("VPN local ativa • DNS + IP dinâmico")
+                .setContentText("VPN local ativa • bloqueio preciso por domínio")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentIntent(pi)
                 .setOngoing(true)
@@ -172,27 +130,19 @@ public class DnsBlockVpnService extends VpnService {
         startForeground(NOTIFICATION_ID, notification);
     }
 
-    private synchronized void rebuildVpnAsync() {
-        if (intentionalStop || rebuilding) return;
-        rebuilding = true;
-
-        resolverWorker = new Thread(() -> {
+    private synchronized void establishVpnAsync() {
+        if (intentionalStop || establishing || tun != null) return;
+        establishing = true;
+        new Thread(() -> {
             try {
-                pruneDynamicRoutes();
-                Map<String, String> routes = snapshotDynamicRoutes();
-                if (!intentionalStop) establishVpn(routes);
+                establishVpn();
             } finally {
-                rebuilding = false;
+                establishing = false;
             }
-        }, "RitmoVpnRebuild");
-        resolverWorker.start();
+        }, "RitmoVpnEstablish").start();
     }
 
-    private void establishVpn(Map<String, String> resolvedRoutes) {
-        establishVpnInternal(resolvedRoutes, true, true);
-    }
-
-    private void establishVpnInternal(Map<String, String> resolvedRoutes, boolean includeResolverBlocks, boolean allowFallback) {
+    private void establishVpn() {
         ParcelFileDescriptor newTun = null;
         try {
             Builder builder = new Builder()
@@ -203,40 +153,12 @@ public class DnsBlockVpnService extends VpnService {
                     .addRoute(DNS_IPV4, 32)
                     .setBlocking(true);
 
-            boolean ipv6Enabled = false;
             try {
                 builder.addAddress(VPN_IPV6, 128)
                         .addDnsServer(DNS_IPV6)
                         .addRoute(DNS_IPV6, 128);
-                ipv6Enabled = true;
-            } catch (Exception ignored) {}
-
-            int added = 0;
-            LinkedHashMap<String, String> acceptedRoutes = new LinkedHashMap<>();
-
-            if (includeResolverBlocks) {
-                for (String ip : PUBLIC_RESOLVER_IPS) {
-                    try {
-                        InetAddress address = InetAddress.getByName(ip);
-                        boolean v6 = address.getAddress().length == 16;
-                        if (v6 && !ipv6Enabled) continue;
-                        builder.addRoute(address.getHostAddress(), v6 ? 128 : 32);
-                        acceptedRoutes.put(address.getHostAddress(), RESOLVER_BLOCK_MARKER);
-                    } catch (Exception ignored) {}
-                }
-            }
-
-            for (Map.Entry<String, String> entry : resolvedRoutes.entrySet()) {
-                if (added >= MAX_DYNAMIC_ROUTES) break;
-                String ip = entry.getKey();
-                try {
-                    InetAddress address = InetAddress.getByName(ip);
-                    boolean v6 = address.getAddress().length == 16;
-                    if (v6 && !ipv6Enabled) continue;
-                    builder.addRoute(ip, v6 ? 128 : 32);
-                    acceptedRoutes.put(address.getHostAddress(), entry.getValue());
-                    added++;
-                } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+                // Algumas ROMs não aceitam IPv6 no VpnService. IPv4 continua.
             }
 
             newTun = builder.establish();
@@ -246,12 +168,11 @@ public class DnsBlockVpnService extends VpnService {
             int gen = generation.incrementAndGet();
             ParcelFileDescriptor oldTun = tun;
             tun = workerTun;
-            ipToDomain = acceptedRoutes;
             BlocklistStore.setVpnActive(this, true);
 
             Thread newWorker = new Thread(
                     () -> runLoop(workerTun, gen),
-                    "RitmoVpnFilter-" + gen
+                    "RitmoVpnDns-" + gen
             );
             worker = newWorker;
             newWorker.start();
@@ -262,12 +183,6 @@ public class DnsBlockVpnService extends VpnService {
         } catch (Exception e) {
             if (newTun != null) {
                 try { newTun.close(); } catch (Exception ignored) {}
-            }
-            // Se alguma rota dinâmica ou de DNS seguro causar incompatibilidade na ROM,
-            // cai imediatamente para uma VPN DNS mínima em vez de deixar a VPN sempre ativa quebrada.
-            if (allowFallback && (!resolvedRoutes.isEmpty() || includeResolverBlocks)) {
-                establishVpnInternal(new LinkedHashMap<>(), false, false);
-                return;
             }
             if (tun == null) {
                 BlocklistStore.setVpnActive(this, false);
@@ -294,6 +209,7 @@ public class DnsBlockVpnService extends VpnService {
         } catch (IOException ignored) {
         } finally {
             if (gen == generation.get() && !intentionalStop) {
+                tun = null;
                 BlocklistStore.setVpnActive(this, false);
                 if (BlocklistStore.isProtectionEnabled(this)) scheduleRecovery();
             }
@@ -316,28 +232,16 @@ public class DnsBlockVpnService extends VpnService {
         if (ihl < 20 || packet.length < ihl) return null;
 
         String dst = InetAddress.getByAddress(Arrays.copyOfRange(packet, 16, 20)).getHostAddress();
-        if (DNS_IPV4.equals(dst)) return processIpv4UdpDns(packet, ihl);
-
-        String domain = ipToDomain.get(dst);
-        if (domain != null) {
-            if (!RESOLVER_BLOCK_MARKER.equals(domain)) showBlockedOverlay(domain);
-            return null;
-        }
-        return null;
+        if (!DNS_IPV4.equals(dst)) return null;
+        return processIpv4UdpDns(packet, ihl);
     }
 
     private byte[] processIpv6(byte[] packet) throws Exception {
         if (packet.length < 40) return null;
         String dst = InetAddress.getByAddress(Arrays.copyOfRange(packet, 24, 40)).getHostAddress();
         String normalizedDns = InetAddress.getByName(DNS_IPV6).getHostAddress();
-        if (normalizedDns.equals(dst)) return processIpv6UdpDns(packet);
-
-        String domain = ipToDomain.get(dst);
-        if (domain != null) {
-            if (!RESOLVER_BLOCK_MARKER.equals(domain)) showBlockedOverlay(domain);
-            return null;
-        }
-        return null;
+        if (!normalizedDns.equals(dst)) return null;
+        return processIpv6UdpDns(packet);
     }
 
     private byte[] processIpv4UdpDns(byte[] packet, int ihl) {
@@ -384,7 +288,6 @@ public class DnsBlockVpnService extends VpnService {
 
         if (BlocklistStore.isBlocked(this, domain)) {
             showBlockedOverlay(domain);
-            learnBlockedHostAsync(domain);
             return buildNxDomain(query);
         }
 
@@ -392,121 +295,39 @@ public class DnsBlockVpnService extends VpnService {
         return forwarded == null ? buildServerFailure(query) : forwarded;
     }
 
-    private void learnBlockedHostAsync(String domain) {
-        long now = System.currentTimeMillis();
-        Long previous = recentDynamicResolve.get(domain);
-        if (previous != null && now - previous < 60_000L) return;
-        recentDynamicResolve.put(domain, now);
-        rememberRecentDomain(domain);
-
-        new Thread(() -> {
-            LinkedHashMap<String, String> learned = resolveOneBlockedDomain(domain);
-            if (!learned.isEmpty()) {
-                mergeDynamicRoutes(learned);
-                rebuildVpnAsync();
-            }
-        }, "RitmoLearnHost").start();
-    }
-
-    private LinkedHashMap<String, String> resolveOneBlockedDomain(String base) {
-        LinkedHashMap<String, String> result = new LinkedHashMap<>();
-        LinkedHashSet<String> hosts = new LinkedHashSet<>();
-        hosts.add(base);
-        if (!base.startsWith("www.")) hosts.add("www." + base);
-        if (!base.startsWith("m.")) hosts.add("m." + base);
-        for (String host : hosts) resolveHost(host, base, result, 16);
-        return result;
-    }
-
-    private void resolveHost(String host, String baseDomain, Map<String, String> out, int limit) {
-        for (String resolver : new String[]{"1.1.1.1", "8.8.8.8"}) {
-            if (out.size() >= limit) return;
-            for (int qtype : new int[]{1, 28}) {
-                try {
-                    byte[] query = buildDnsLookup(host, qtype);
-                    byte[] response = sendDirectDns(query, resolver);
-                    if (response == null) continue;
-                    for (InetAddress address : parseAddressAnswers(response)) {
-                        if (out.size() >= limit) return;
-                        out.put(address.getHostAddress(), baseDomain);
+    /**
+     * Prefere os DNS da rede física atual e mantém resolvers públicos como
+     * fallback. Nunca cria rotas para esses IPs, portanto DNS Seguro não quebra
+     * a navegação inteira.
+     */
+    private List<String> getResolverCandidates() {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            if (cm != null) {
+                for (Network network : cm.getAllNetworks()) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                    if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
+                    LinkProperties lp = cm.getLinkProperties(network);
+                    if (lp == null) continue;
+                    for (InetAddress dns : lp.getDnsServers()) {
+                        if (dns != null) out.add(dns.getHostAddress());
                     }
-                } catch (Exception ignored) {}
-            }
-        }
-    }
-
-    private void rememberRecentDomain(String domain) {
-        synchronized (dynamicRouteLock) {
-            recentRouteDomains.remove(domain);
-            recentRouteDomains.add(domain);
-            while (recentRouteDomains.size() > MAX_RECENT_DOMAINS) {
-                String first = recentRouteDomains.iterator().next();
-                recentRouteDomains.remove(first);
-            }
-        }
-    }
-
-    private void mergeDynamicRoutes(Map<String, String> learned) {
-        synchronized (dynamicRouteLock) {
-            for (Map.Entry<String, String> entry : learned.entrySet()) {
-                dynamicRouteCache.remove(entry.getKey());
-                dynamicRouteCache.put(entry.getKey(), entry.getValue());
-            }
-            while (dynamicRouteCache.size() > MAX_DYNAMIC_ROUTES) {
-                String first = dynamicRouteCache.keySet().iterator().next();
-                dynamicRouteCache.remove(first);
-            }
-        }
-    }
-
-    private Map<String, String> snapshotDynamicRoutes() {
-        synchronized (dynamicRouteLock) {
-            return new LinkedHashMap<>(dynamicRouteCache);
-        }
-    }
-
-    private void pruneDynamicRoutes() {
-        synchronized (dynamicRouteLock) {
-            dynamicRouteCache.entrySet().removeIf(entry -> !BlocklistStore.isBlocked(this, entry.getValue()));
-            recentRouteDomains.removeIf(domain -> !BlocklistStore.isBlocked(this, domain));
-        }
-    }
-
-    private void refreshRecentRoutesAsync() {
-        if (intentionalStop || rebuilding) return;
-        rebuilding = true;
-        resolverWorker = new Thread(() -> {
-            try {
-                List<String> domains;
-                synchronized (dynamicRouteLock) {
-                    domains = new ArrayList<>(recentRouteDomains);
                 }
-                LinkedHashMap<String, String> refreshed = new LinkedHashMap<>();
-                for (String domain : domains) {
-                    if (!BlocklistStore.isBlocked(this, domain)) continue;
-                    Map<String, String> one = resolveOneBlockedDomain(domain);
-                    for (Map.Entry<String, String> e : one.entrySet()) {
-                        if (refreshed.size() >= MAX_DYNAMIC_ROUTES) break;
-                        refreshed.put(e.getKey(), e.getValue());
-                    }
-                    if (refreshed.size() >= MAX_DYNAMIC_ROUTES) break;
-                }
-                synchronized (dynamicRouteLock) {
-                    dynamicRouteCache.clear();
-                    dynamicRouteCache.putAll(refreshed);
-                }
-                if (!intentionalStop) establishVpn(snapshotDynamicRoutes());
-            } finally {
-                rebuilding = false;
             }
-        }, "RitmoRecentRouteRefresh");
-        resolverWorker.start();
+        } catch (Exception ignored) {}
+
+        out.add("1.1.1.1");
+        out.add("8.8.8.8");
+        out.add("9.9.9.9");
+        return new ArrayList<>(out);
     }
 
     private byte[] sendDirectDns(byte[] query, String resolver) {
         try (DatagramSocket socket = new DatagramSocket()) {
             try { protect(socket); } catch (Exception ignored) {}
-            socket.setSoTimeout(1700);
+            socket.setSoTimeout(1600);
             DatagramPacket req = new DatagramPacket(
                     query,
                     query.length,
@@ -524,76 +345,11 @@ public class DnsBlockVpnService extends VpnService {
     }
 
     private byte[] forwardDns(byte[] query) {
-        for (String resolver : new String[]{"1.1.1.1", "8.8.8.8"}) {
+        for (String resolver : getResolverCandidates()) {
             byte[] response = sendDirectDns(query, resolver);
             if (response != null) return response;
         }
         return null;
-    }
-
-    private byte[] buildDnsLookup(String host, int qtype) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        int id = random.nextInt(0x10000);
-        out.write((id >> 8) & 0xFF);
-        out.write(id & 0xFF);
-        out.write(0x01); out.write(0x00); // recursion desired
-        out.write(0x00); out.write(0x01); // QDCOUNT
-        out.write(0x00); out.write(0x00);
-        out.write(0x00); out.write(0x00);
-        out.write(0x00); out.write(0x00);
-
-        for (String label : host.split("\\.")) {
-            byte[] bytes = label.getBytes(StandardCharsets.US_ASCII);
-            if (bytes.length == 0 || bytes.length > 63) throw new IOException("Domínio inválido");
-            out.write(bytes.length);
-            out.write(bytes);
-        }
-        out.write(0);
-        out.write((qtype >> 8) & 0xFF);
-        out.write(qtype & 0xFF);
-        out.write(0); out.write(1); // IN
-        return out.toByteArray();
-    }
-
-    private List<InetAddress> parseAddressAnswers(byte[] msg) {
-        ArrayList<InetAddress> out = new ArrayList<>();
-        try {
-            if (msg.length < 12) return out;
-            int qd = u16(msg, 4);
-            int an = u16(msg, 6);
-            int pos = 12;
-            for (int i = 0; i < qd; i++) {
-                pos = skipDnsName(msg, pos);
-                pos += 4;
-                if (pos > msg.length) return out;
-            }
-            for (int i = 0; i < an && pos < msg.length; i++) {
-                pos = skipDnsName(msg, pos);
-                if (pos + 10 > msg.length) break;
-                int type = u16(msg, pos); pos += 2;
-                int clazz = u16(msg, pos); pos += 2;
-                pos += 4; // TTL
-                int rdLen = u16(msg, pos); pos += 2;
-                if (pos + rdLen > msg.length) break;
-                if (clazz == 1 && type == 1 && rdLen == 4) {
-                    out.add(InetAddress.getByAddress(Arrays.copyOfRange(msg, pos, pos + 4)));
-                } else if (clazz == 1 && type == 28 && rdLen == 16) {
-                    out.add(InetAddress.getByAddress(Arrays.copyOfRange(msg, pos, pos + 16)));
-                }
-                pos += rdLen;
-            }
-        } catch (Exception ignored) {}
-        return out;
-    }
-
-    private int skipDnsName(byte[] msg, int pos) {
-        while (pos < msg.length) {
-            int len = msg[pos] & 0xFF;
-            if (len == 0) return pos + 1;
-            if ((len & 0xC0) == 0xC0) return Math.min(msg.length, pos + 2);
-            pos += 1 + len;
-        }
-        return msg.length;
     }
 
     private String readQuestionName(byte[] dns) {
@@ -629,19 +385,8 @@ public class DnsBlockVpnService extends VpnService {
         try {
             Intent overlay = new Intent(this, BlockedOverlayService.class);
             overlay.putExtra(BlockedOverlayService.EXTRA_DOMAIN, domain);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundServiceCompat(overlay);
-            else startService(overlay);
-        } catch (Exception ignored) {
-            try { startService(new Intent(this, BlockedOverlayService.class)
-                    .putExtra(BlockedOverlayService.EXTRA_DOMAIN, domain)); } catch (Exception ignored2) {}
-        }
-    }
-
-    private void startForegroundServiceCompat(Intent intent) {
-        // BlockedOverlayService normalmente abre enquanto existe atividade visível
-        // (navegador). startService é permitido nesse cenário. Mantemos este método
-        // separado para centralizar o fallback em ROMs mais agressivas.
-        startService(intent);
+            startService(overlay);
+        } catch (Exception ignored) {}
     }
 
     private byte[] buildNxDomain(byte[] query) {
@@ -766,16 +511,13 @@ public class DnsBlockVpnService extends VpnService {
         if (intentionalStop || !BlocklistStore.isProtectionEnabled(this)) return;
         mainHandler.postDelayed(() -> {
             if (!intentionalStop && BlocklistStore.isProtectionEnabled(this) && tun == null) {
-                rebuildVpnAsync();
+                establishVpnAsync();
             }
         }, 1800L);
     }
 
     @Override
     public void onTaskRemoved(Intent rootIntent) {
-        // Fechar/remover a interface do Ritmo dos recentes não deve reconstruir a VPN.
-        // Reconstruir aqui era especialmente pesado com listas grandes e podia fazer
-        // a VPN sempre ativa aparecer como indisponível. Só recuperamos se ela realmente caiu.
         if (!intentionalStop && BlocklistStore.isProtectionEnabled(this) && tun == null) {
             scheduleRecovery();
         }
@@ -793,11 +535,12 @@ public class DnsBlockVpnService extends VpnService {
 
     @Override
     public void onDestroy() {
-        mainHandler.removeCallbacks(periodicRefresh);
         if (intentionalStop || !BlocklistStore.isProtectionEnabled(this)) {
             stopVpnInternal();
         } else {
+            tun = null;
             BlocklistStore.setVpnActive(this, false);
+            scheduleRecovery();
         }
         super.onDestroy();
     }

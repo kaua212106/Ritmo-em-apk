@@ -37,6 +37,14 @@ public final class BlocklistStore {
     private static final String ACTIVE_FILE = "ritmo_vpn_active_v4.flag";
     private static final String MIGRATION_FILE = "ritmo_blocker_v4_migrated.flag";
 
+    // Cache curto por processo: evita reler a lista de 1.000+ domínios do disco
+    // em cada consulta DNS, mas ainda percebe alterações feitas pela interface.
+    private static volatile Set<String> cachedSites = null;
+    private static volatile long cachedSitesAt = 0L;
+    private static volatile long cachedSitesMtime = -1L;
+    private static volatile long cachedSitesLength = -1L;
+    private static final long CACHE_TTL_MS = 1500L;
+
     private BlocklistStore() {}
 
     private static File file(Context context, String name) {
@@ -93,17 +101,36 @@ public final class BlocklistStore {
 
     private static Set<String> readSites(Context context) {
         ensureMigrated(context);
-        Set<String> sites = new HashSet<>();
         File source = file(context, SITES_FILE);
-        if (!source.exists()) return sites;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
-                new FileInputStream(source), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String domain = normalizeDomain(line);
-                if (domain != null) sites.add(domain);
-            }
-        } catch (Exception ignored) {}
+        long now = System.currentTimeMillis();
+        long mtime = source.exists() ? source.lastModified() : -1L;
+        long length = source.exists() ? source.length() : -1L;
+
+        Set<String> cache = cachedSites;
+        if (cache != null && now - cachedSitesAt < CACHE_TTL_MS) {
+            return new HashSet<>(cache);
+        }
+        if (cache != null && mtime == cachedSitesMtime && length == cachedSitesLength) {
+            cachedSitesAt = now;
+            return new HashSet<>(cache);
+        }
+
+        Set<String> sites = new HashSet<>();
+        if (source.exists()) {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(source), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String domain = normalizeDomain(line);
+                    if (domain != null) sites.add(domain);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        cachedSites = new HashSet<>(sites);
+        cachedSitesAt = now;
+        cachedSitesMtime = mtime;
+        cachedSitesLength = length;
         return sites;
     }
 
@@ -142,6 +169,11 @@ public final class BlocklistStore {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
         }
+
+        cachedSites = new HashSet<>(sorted);
+        cachedSitesAt = System.currentTimeMillis();
+        cachedSitesMtime = target.exists() ? target.lastModified() : -1L;
+        cachedSitesLength = target.exists() ? target.length() : -1L;
     }
 
     private static void setFlag(File marker, boolean enabled) {
@@ -207,8 +239,16 @@ public final class BlocklistStore {
     public static boolean isBlocked(Context context, String host) {
         String domain = normalizeDomain(host);
         if (domain == null) return false;
-        for (String blocked : getSites(context)) {
-            if (domain.equals(blocked) || domain.endsWith("." + blocked)) return true;
+        Set<String> sites = readSites(context);
+        if (sites.contains(domain)) return true;
+
+        // Em vez de percorrer toda a lista, testa apenas os sufixos possíveis:
+        // a.b.exemplo.com -> b.exemplo.com -> exemplo.com
+        int dot = domain.indexOf('.');
+        while (dot >= 0 && dot + 1 < domain.length()) {
+            String suffix = domain.substring(dot + 1);
+            if (sites.contains(suffix)) return true;
+            dot = domain.indexOf('.', dot + 1);
         }
         return false;
     }
