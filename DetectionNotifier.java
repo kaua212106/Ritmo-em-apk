@@ -102,7 +102,7 @@ public final class DetectionNotifier {
         Notification n = new Notification.Builder(c, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle("Você recaiu?")
-                .setContentText(o.domain + " • " + when(o.detectedAt))
+                .setContentText("Tentativa em " + when(o.detectedAt))
                 .setWhen(o.detectedAt)
                 .setShowWhen(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)

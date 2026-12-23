@@ -98,7 +98,7 @@ public class BlockedOverlayService extends Service {
         subtitle.setGravity(Gravity.CENTER);
         card.addView(subtitle, matchWrap(0, 0, 0, 4));
 
-        domainText = text(domain, 17, Color.rgb(37, 99, 235), true);
+        domainText = text("um site da sua lista", 17, Color.rgb(37, 99, 235), true);
         domainText.setGravity(Gravity.CENTER);
         card.addView(domainText, matchWrap(0, 0, 0, 22));
 
