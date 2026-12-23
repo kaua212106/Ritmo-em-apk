@@ -14,20 +14,24 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.provider.Settings;
 
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
 import java.net.InetAddress;
-import java.nio.charset.StandardCharsets;
+import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -53,43 +57,65 @@ public class DnsBlockVpnService extends VpnService {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final AtomicInteger generation = new AtomicInteger(0);
+    private static final int MAX_RECOVERIES = 5;
 
     private volatile boolean intentionalStop;
     private volatile boolean establishing;
     private volatile ParcelFileDescriptor tun;
     private volatile Thread worker;
-    private volatile long lastOverlayAt;
-    private volatile String lastOverlayDomain = "";
+    private long lastOverlayAt;
+    private int recoveries;
+    private long establishedAt;
+    private DnsEngine engine;
+    private ThreadPoolExecutor queries;
+    private volatile List<List<DnsEngine.Upstream>> stages;
+    private volatile long stagesAt;
 
     @Override
     public void onCreate() {
         super.onCreate();
         BlocklistStore.setVpnActive(this, false);
+        queries = new ThreadPoolExecutor(16, 16, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(128), new ThreadPoolExecutor.DiscardOldestPolicy());
+        queries.allowCoreThreadTimeOut(true);
+        engine = new DnsEngine(new DnsEngine.Rules() {
+            @Override public String match(String domain) {
+                return BlocklistStore.matchDomain(DnsBlockVpnService.this, domain);
+            }
+            @Override public boolean detectorEnabled() {
+                return BlocklistStore.isDetectorEnabled(DnsBlockVpnService.this);
+            }
+            @Override public boolean blockerEnabled() {
+                return BlocklistStore.isProtectionEnabled(DnsBlockVpnService.this);
+            }
+            @Override public void onDetected(String entry, String domain) {
+                DetectionNotifier.detected(DnsBlockVpnService.this, entry);
+            }
+            @Override public void onBlocked(String entry, String domain) {
+                showBlockedOverlay(domain);
+            }
+        }, this::upstreamStages);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
 
-        if (ACTION_STOP.equals(action)) {
+        // Parar só quando detector E bloqueador estiverem desligados.
+        if (ACTION_STOP.equals(action) || !BlocklistStore.isVpnNeeded(this)) {
+            if (!ACTION_STOP.equals(action)) startInForeground();
+            if (BlocklistStore.isVpnNeeded(this)) return START_STICKY;
             intentionalStop = true;
-            BlocklistStore.setProtectionEnabled(this, false);
             stopVpnInternal();
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        if (intent == null && !BlocklistStore.isProtectionEnabled(this)) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-
         intentionalStop = false;
-        BlocklistStore.setProtectionEnabled(this, true);
+        recoveries = 0;
         startInForeground();
 
-        // Alterar a lista não exige reconstruir a VPN. A lista é consultada em
-        // tempo real e isso evita quedas rápidas da VPN sempre ativa.
+        // Alterar lista ou modo não reconstrói a VPN: tudo é lido em tempo real.
         if (tun == null) establishVpnAsync();
 
         return START_STICKY;
@@ -100,7 +126,7 @@ public class DnsBlockVpnService extends VpnService {
         if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
-                    "Bloqueio de sites",
+                    "Proteção do Ritmo",
                     NotificationManager.IMPORTANCE_LOW
             );
             channel.setDescription("Mantém a VPN local de bloqueio do Ritmo ativa.");
@@ -120,8 +146,11 @@ public class DnsBlockVpnService extends VpnService {
                 : new Notification.Builder(this);
 
         Notification notification = builder
-                .setContentTitle("Ritmo protegendo sua navegação")
-                .setContentText("VPN local ativa • bloqueio preciso por domínio")
+                .setContentTitle(BlocklistStore.isProtectionEnabled(this)
+                        ? "Ritmo protegendo sua navegação" : "Detector do Ritmo ativo")
+                .setContentText("VPN local ativa • " + (BlocklistStore.isDetectorEnabled(this)
+                        ? (BlocklistStore.isProtectionEnabled(this) ? "detector e bloqueador" : "apenas detecção")
+                        : "apenas bloqueio"))
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setContentIntent(pi)
                 .setOngoing(true)
@@ -147,11 +176,18 @@ public class DnsBlockVpnService extends VpnService {
         try {
             Builder builder = new Builder()
                     .setSession("Ritmo - Bloqueio de sites")
-                    .setMtu(1500)
+                    .setMtu(4096)
                     .addAddress(VPN_IPV4, 32)
                     .addDnsServer(DNS_IPV4)
                     .addRoute(DNS_IPV4, 32)
-                    .setBlocking(true);
+                    .allowFamily(OsConstants.AF_INET)
+                    .allowFamily(OsConstants.AF_INET6)
+                    .setBlocking(false);
+
+            // Sem isto o Android 10+ trata a conexão como "limitada".
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false);
+            // As consultas do próprio Ritmo saem direto pela rede, sem voltar à VPN.
+            builder.addDisallowedApplication(getPackageName());
 
             try {
                 builder.addAddress(VPN_IPV6, 128)
@@ -176,6 +212,7 @@ public class DnsBlockVpnService extends VpnService {
             );
             worker = newWorker;
             newWorker.start();
+            establishedAt = SystemClock.elapsedRealtime();
 
             if (oldTun != null) {
                 try { oldTun.close(); } catch (Exception ignored) {}
@@ -196,22 +233,31 @@ public class DnsBlockVpnService extends VpnService {
              FileOutputStream out = new FileOutputStream(localTun.getFileDescriptor())) {
 
             byte[] packet = new byte[32767];
+            StructPollfd poll = new StructPollfd();
+            poll.fd = localTun.getFileDescriptor();
+            poll.events = (short) OsConstants.POLLIN;
             while (!intentionalStop && gen == generation.get()) {
+                if (Os.poll(new StructPollfd[]{poll}, 500) == 0) continue;
+                if ((poll.revents & (OsConstants.POLLERR | OsConstants.POLLHUP | OsConstants.POLLNVAL)) != 0) break;
                 int len = in.read(packet);
                 if (len <= 0) continue;
                 byte[] copy = Arrays.copyOf(packet, len);
-                byte[] response = processPacket(copy);
-                if (response != null) {
-                    out.write(response);
-                    out.flush();
-                }
+                // Uma consulta lenta não segura as demais.
+                queries.execute(() -> {
+                    byte[] response = processPacket(copy);
+                    if (response == null || gen != generation.get()) return;
+                    try {
+                        synchronized (out) { out.write(response); }
+                    } catch (IOException ignored) {}
+                });
             }
-        } catch (IOException ignored) {
+        } catch (IOException | ErrnoException | RuntimeException ignored) {
         } finally {
             if (gen == generation.get() && !intentionalStop) {
                 tun = null;
+                try { localTun.close(); } catch (IOException ignored) {}
                 BlocklistStore.setVpnActive(this, false);
-                if (BlocklistStore.isProtectionEnabled(this)) scheduleRecovery();
+                scheduleRecovery();
             }
         }
     }
@@ -258,7 +304,8 @@ public class DnsBlockVpnService extends VpnService {
         if (dnsLength < 12) return null;
 
         byte[] dnsQuery = Arrays.copyOfRange(packet, dnsOffset, dnsOffset + dnsLength);
-        byte[] dnsResponse = resolveDnsQuery(dnsQuery);
+        byte[] dnsResponse = engine.handle(dnsQuery);
+        if (dnsResponse == null) return null;
         return buildUdpIpv4Response(packet, srcPort, dnsResponse);
     }
 
@@ -278,137 +325,60 @@ public class DnsBlockVpnService extends VpnService {
         if (dnsLength < 12) return null;
 
         byte[] dnsQuery = Arrays.copyOfRange(packet, dnsOffset, dnsOffset + dnsLength);
-        byte[] dnsResponse = resolveDnsQuery(dnsQuery);
+        byte[] dnsResponse = engine.handle(dnsQuery);
+        if (dnsResponse == null) return null;
         return buildUdpIpv6Response(packet, srcPort, dnsResponse);
     }
 
-    private byte[] resolveDnsQuery(byte[] query) {
-        String domain = readQuestionName(query);
-        if (domain == null) return buildServerFailure(query);
+    /** DNS da rede física; depois UDP, TCP e HTTPS de resolvedores públicos. */
+    private synchronized List<List<DnsEngine.Upstream>> upstreamStages() {
+        long now = SystemClock.elapsedRealtime();
+        if (stages != null && now - stagesAt < 5000) return stages;
 
-        if (BlocklistStore.isBlocked(this, domain)) {
-            showBlockedOverlay(domain);
-            return buildNxDomain(query);
-        }
-
-        byte[] forwarded = forwardDns(query);
-        return forwarded == null ? buildServerFailure(query) : forwarded;
-    }
-
-    /**
-     * Prefere os DNS da rede física atual e mantém resolvers públicos como
-     * fallback. Nunca cria rotas para esses IPs, portanto DNS Seguro não quebra
-     * a navegação inteira.
-     */
-    private List<String> getResolverCandidates() {
-        LinkedHashSet<String> out = new LinkedHashSet<>();
+        List<DnsEngine.Upstream> system = new ArrayList<>();
         try {
             ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-            if (cm != null) {
-                for (Network network : cm.getAllNetworks()) {
-                    NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-                    if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
-                    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
-                    LinkProperties lp = cm.getLinkProperties(network);
-                    if (lp == null) continue;
+            Network network = cm == null ? null : cm.getActiveNetwork();
+            NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+            if (caps != null && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                LinkProperties lp = cm.getLinkProperties(network);
+                if (lp != null) {
                     for (InetAddress dns : lp.getDnsServers()) {
-                        if (dns != null) out.add(dns.getHostAddress());
+                        system.add(DnsEngine.udp(new InetSocketAddress(dns, 53), 1100));
                     }
                 }
             }
         } catch (Exception ignored) {}
 
-        out.add("1.1.1.1");
-        out.add("8.8.8.8");
-        out.add("9.9.9.9");
-        return new ArrayList<>(out);
-    }
-
-    private byte[] sendDirectDns(byte[] query, String resolver) {
-        try (DatagramSocket socket = new DatagramSocket()) {
-            try { protect(socket); } catch (Exception ignored) {}
-            socket.setSoTimeout(1600);
-            DatagramPacket req = new DatagramPacket(
-                    query,
-                    query.length,
-                    InetAddress.getByName(resolver),
-                    53
-            );
-            socket.send(req);
-            byte[] buf = new byte[8192];
-            DatagramPacket resp = new DatagramPacket(buf, buf.length);
-            socket.receive(resp);
-            return Arrays.copyOf(resp.getData(), resp.getLength());
-        } catch (Exception e) {
-            return null;
+        List<DnsEngine.Upstream> udp = new ArrayList<>();
+        for (String ip : new String[]{"1.1.1.1", "8.8.8.8", "9.9.9.9"}) {
+            udp.add(DnsEngine.udp(new InetSocketAddress(ip, 53), 1200));
         }
+        List<DnsEngine.Upstream> secure = new ArrayList<>();
+        secure.add(DnsEngine.tcp(new InetSocketAddress("1.1.1.1", 53), 1500));
+        secure.add(DnsEngine.doh("https://1.1.1.1/dns-query", 2000));
+        secure.add(DnsEngine.doh("https://8.8.8.8/dns-query", 2000));
+
+        stages = Arrays.asList(system, udp, secure);
+        stagesAt = now;
+        return stages;
     }
 
-    private byte[] forwardDns(byte[] query) {
-        for (String resolver : getResolverCandidates()) {
-            byte[] response = sendDirectDns(query, resolver);
-            if (response != null) return response;
-        }
-        return null;
-    }
-
-    private String readQuestionName(byte[] dns) {
-        try {
-            if (dns.length < 13 || u16(dns, 4) < 1) return null;
-            int pos = 12;
-            StringBuilder host = new StringBuilder();
-            while (pos < dns.length) {
-                int len = dns[pos++] & 0xFF;
-                if (len == 0) break;
-                if ((len & 0xC0) != 0 || len > 63 || pos + len > dns.length) return null;
-                if (host.length() > 0) host.append('.');
-                host.append(new String(dns, pos, len, StandardCharsets.US_ASCII));
-                pos += len;
-            }
-            String value = host.toString().toLowerCase(Locale.ROOT);
-            return value.isEmpty() ? null : value;
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private void showBlockedOverlay(String domain) {
+    private synchronized void showBlockedOverlay(String domain) {
         if (!Settings.canDrawOverlays(this)) return;
 
         long now = System.currentTimeMillis();
-        if (domain.equals(lastOverlayDomain) && now - lastOverlayAt < 8000) return;
-        if (now - lastOverlayAt < 2000) return;
+        // Com "janela flutuante", o detector mostra a própria pergunta.
+        if (BlocklistStore.isDetectorEnabled(this) && BlocklistStore.isWindowAlert(this)) return;
+        if (now - lastOverlayAt < 8000) return;
 
         lastOverlayAt = now;
-        lastOverlayDomain = domain;
 
         try {
             Intent overlay = new Intent(this, BlockedOverlayService.class);
             overlay.putExtra(BlockedOverlayService.EXTRA_DOMAIN, domain);
             startService(overlay);
         } catch (Exception ignored) {}
-    }
-
-    private byte[] buildNxDomain(byte[] query) {
-        byte[] out = Arrays.copyOf(query, query.length);
-        int originalFlags = u16(query, 2);
-        int flags = 0x8000 | (originalFlags & 0x0100) | 0x0080 | 0x0003;
-        put16(out, 2, flags);
-        put16(out, 6, 0);
-        put16(out, 8, 0);
-        put16(out, 10, 0);
-        return out;
-    }
-
-    private byte[] buildServerFailure(byte[] query) {
-        byte[] out = Arrays.copyOf(query, query.length);
-        int originalFlags = u16(query, 2);
-        int flags = 0x8000 | (originalFlags & 0x0100) | 0x0080 | 0x0002;
-        put16(out, 2, flags);
-        put16(out, 6, 0);
-        put16(out, 8, 0);
-        put16(out, 10, 0);
-        return out;
     }
 
     private byte[] buildUdpIpv4Response(byte[] request, int clientPort, byte[] dnsPayload) {
@@ -507,41 +477,45 @@ public class DnsBlockVpnService extends VpnService {
         stopForeground(true);
     }
 
+    /** Tentativas limitadas e cada vez mais espaçadas: sem loop de reinício. */
     private void scheduleRecovery() {
-        if (intentionalStop || !BlocklistStore.isProtectionEnabled(this)) return;
+        if (intentionalStop || !BlocklistStore.isVpnNeeded(this)) return;
+        if (SystemClock.elapsedRealtime() - establishedAt > 60_000 && establishedAt > 0) recoveries = 0;
+        establishedAt = 0;
+        if (recoveries >= MAX_RECOVERIES || VpnService.prepare(this) != null) {
+            // Desiste sem afetar a internet; abrir o Ritmo tenta novamente.
+            intentionalStop = true;
+            stopVpnInternal();
+            DetectionNotifier.vpnStopped(this);
+            stopSelf();
+            return;
+        }
+        long delay = 2000L << recoveries++;
         mainHandler.postDelayed(() -> {
-            if (!intentionalStop && BlocklistStore.isProtectionEnabled(this) && tun == null) {
+            if (!intentionalStop && BlocklistStore.isVpnNeeded(this) && tun == null) {
                 establishVpnAsync();
             }
-        }, 1800L);
-    }
-
-    @Override
-    public void onTaskRemoved(Intent rootIntent) {
-        if (!intentionalStop && BlocklistStore.isProtectionEnabled(this) && tun == null) {
-            scheduleRecovery();
-        }
-        super.onTaskRemoved(rootIntent);
+        }, delay);
     }
 
     @Override
     public void onRevoke() {
         intentionalStop = true;
         BlocklistStore.setProtectionEnabled(this, false);
+        BlocklistStore.setDetectorEnabled(this, false);
         stopVpnInternal();
+        DetectionNotifier.vpnStopped(this);
         stopSelf();
         super.onRevoke();
     }
 
     @Override
     public void onDestroy() {
-        if (intentionalStop || !BlocklistStore.isProtectionEnabled(this)) {
-            stopVpnInternal();
-        } else {
-            tun = null;
-            BlocklistStore.setVpnActive(this, false);
-            scheduleRecovery();
-        }
+        intentionalStop = true;
+        mainHandler.removeCallbacksAndMessages(null);
+        stopVpnInternal();
+        queries.shutdownNow();
+        engine.close();
         super.onDestroy();
     }
 }

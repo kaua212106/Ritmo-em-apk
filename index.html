@@ -98,6 +98,7 @@
 <header class="top"><div class="brand"><div class="mark"></div><div><h1 id="title">Ritmo</h1><p id="today">Acompanhe seu progresso.</p></div></div></header>
 <main>
 <section id="home" class="page active">
+  <div id="pendingBox" class="hide"><div class="section"><h2>Você recaiu?</h2></div><div id="pendingList" class="list"></div></div>
   <div class="card hero">
     <div class="home-label">Tempo atual</div>
     <div id="mainDays" class="counter">0</div>
@@ -137,6 +138,7 @@
     <button class="btn primary full" style="margin-top:11px" onclick="saveLog()">Salvar</button>
   </div>
   <div class="section"><h2>Histórico</h2></div><div id="history" class="list"></div>
+  <div class="section"><h2>Histórico</h2></div><div id="historyList" class="list"></div>
 </section>
 
 <section id="plan" class="page">
@@ -189,7 +191,13 @@
 
   <div class="section"><h2>Bloqueio de sites</h2></div>
   <div class="card" id="nativeBlockerCard">
-    <div class="metric"><div><div class="tiny">Proteção do Android</div><div style="margin-top:5px"><span id="nativeVpnStatus" class="native-status off">Desativada</span></div></div><button id="nativeVpnButton" class="btn primary" onclick="toggleNativeBlocker()">Ativar proteção</button></div>
+    <div class="metric"><div><div class="tiny">Bloqueador de sites</div><div style="margin-top:5px"><span id="nativeVpnStatus" class="native-status off">Desativada</span></div></div><button id="nativeVpnButton" class="btn primary" onclick="toggleNativeBlocker()">Ativar proteção</button></div>
+    <div id="detectorControls">
+    <div class="switch"><div><b>Detector de recaídas</b><div id="detectorStatus" class="tiny">Avisa sobre tentativas nos sites da lista, mesmo sem bloquear.</div></div><input id="detectorEnabled" type="checkbox" onchange="toggleDetector()"></div>
+    <div class="switch"><div><b>Notificação persistente</b><div id="notifyStatus" class="tiny">Fica até você responder.</div></div><input id="alertNotify" type="checkbox" onchange="setAlertOption('notify',this.checked)"></div>
+    <div class="switch"><div><b>Janela flutuante</b><div id="windowStatus" class="tiny">Pergunta sobre outros aplicativos.</div></div><input id="alertWindow" type="checkbox" onchange="setAlertOption('window',this.checked)"></div>
+    <p id="privateDnsWarning" class="tiny hide">⚠️ O “DNS privado” do Android está com um provedor fixo. Assim o Ritmo não vê os acessos: mude para Automático.</p>
+    </div>
     <p class="tiny native-only-note">A VPN local usa bloqueio preciso por domínio: apenas os sites cadastrados e seus subdomínios são bloqueados. Ela não bloqueia IPs compartilhados, evitando afetar sites legítimos que usam a mesma CDN. O tráfego normal não passa por um servidor do Ritmo.</p>
     <div class="switch"><div><b>Proteção contra impulso</b><div id="blockerPinStatus" class="tiny">Crie um PIN para dificultar a desativação e a remoção de sites.</div></div><button id="blockerPinButton" class="btn" onclick="openBlockerPinSetup()">Criar PIN</button></div>
     <label>Adicionar domínio</label>
@@ -206,7 +214,7 @@
       </div>
     </div>
     <div class="vpn-actions"><button class="btn" onclick="openNativeVpnSettings()">Configurações de VPN</button><button class="btn" onclick="showDnsHelp()">Como funciona</button></div>
-    <p class="tiny" style="margin-bottom:0">Para maior estabilidade, ative <b>VPN sempre ativa</b> nas configurações do Android. Esta versão usa split-tunnel: somente DNS e destinos bloqueados passam pela VPN, então não ative <b>Bloquear conexões sem VPN</b>.</p>
+    <p class="tiny" style="margin-bottom:0">Para maior estabilidade, ative <b>VPN sempre ativa</b> nas configurações do Android. Esta versão usa split-tunnel: somente o DNS passa pela VPN, então não ative <b>Bloquear conexões sem VPN</b>.</p>
   </div>
   <div class="section"><h2>Conta e sincronização</h2></div>
   <div class="card">
@@ -321,7 +329,7 @@ function openModal(id){document.getElementById(id).classList.add('open')} functi
 function quickLog(type){go('log');logType.value=type;logDate.value=ymd();logDate.max=ymd();target.value=(type==='slip')?'both':'none'}
 function quickVictory(){data.logs.push({id:Date.now(),type:'urge',date:ymd(),target:'none',trigger:'Vontade superada',intensity:0,feeling:'',notes:'Registro rápido',createdAt:new Date().toISOString()});persist();renderAll()}
 function saveLog(){const chosenDate=logDate.value||ymd();if(chosenDate>ymd()){alert('A data não pode estar no futuro.');return}if(logType.value==='slip')data.logs=data.logs.filter(x=>!(x.auto&&x.type==='success'&&x.date===chosenDate));data.logs.push({id:Date.now(),type:logType.value,date:chosenDate,target:target.value,trigger:trigger.value,intensity:+intensity.value,feeling:feeling.value.trim(),notes:notes.value.trim(),createdAt:new Date().toISOString()});if(logType.value==='slip'&&(!data.profile.lastDate||chosenDate>=data.profile.lastDate)){data.profile.lastDate=chosenDate;data.profile.setupDone=true}persist();feeling.value='';notes.value='';renderAll();go('home')}
-function removeLog(id){if(confirm('Excluir este registro?')){data.logs=data.logs.filter(x=>x.id!==id);persist();renderAll()}}
+function removeLog(id){if(confirm('Excluir este registro?')){try{if(data.logs.some(x=>x.id===id&&x.detectedAt))window.RitmoAndroid?.discardOccurrence?.(String(id))}catch(e){}data.logs=data.logs.filter(x=>x.id!==id);persist();renderAll()}}
 function savePlan(){data.plan={mode:planMode.value,goalA:Math.max(0,+goalA.value||0),goalB:Math.max(0,+goalB.value||0),reason:reason.value.trim(),action1:action1.value.trim(),action2:action2.value.trim(),action3:action3.value.trim()};persist();renderAll();go('home')}
 function saveSettings(){data.settings.discreet=discreet.checked;data.settings.autoSuccess=!!autoSuccess.checked;if(data.settings.autoSuccess)ensureAutomaticSuccessDays(false);persist();applySettings();renderHome();renderHistory();renderStats()}
 function togglePin(){data.settings.pinEnabled=pinEnabled.checked;pinBox.classList.toggle('hide',!pinEnabled.checked);if(!pinEnabled.checked){data.settings.pin='';persist()}else persist()}
@@ -336,8 +344,8 @@ function mergeData(current,incoming){const map=new Map();[...(current.logs||[]),
 function setBlockedSitesFromImport(sites,syncCloud){if(!hasNativeBlocker())return;try{window.RitmoAndroid.replaceBlockedSites(JSON.stringify(Array.isArray(sites)?sites:[]),!!syncCloud)}catch(e){}}
 function applyImport(mode){if(!pendingBackup)return;const backup=pendingBackup;pendingBackup=null;closeModal('importModal');if(mode==='merge'){data=mergeData(data,backup.appData);const sites=[...new Set([...getBlockedSitesSafe(),...backup.blockedSites])];setBlockedSitesFromImport(sites,true);persist();renderAll();alert('Backup mesclado e enviado para a sua conta.');return}if(mode==='local'){if(hasFirebaseBridge()){try{window.RitmoAndroid.setCloudSyncEnabled(false)}catch(e){}}data=normalizeData(backup.appData);setBlockedSitesFromImport(backup.blockedSites,false);persist(true);renderAll();renderAccount();alert('Backup restaurado somente neste aparelho. A sincronização automática foi pausada.');return}data=normalizeData(backup.appData);setBlockedSitesFromImport(backup.blockedSites,true);persist();renderAll();alert('Seus dados foram substituídos e sincronizados com a conta.')}
 function cancelImport(){pendingBackup=null;closeModal('importModal')}
-function clearAll(){let active=false;try{active=hasNativeBlocker()&&window.RitmoAndroid.isVpnActive()}catch(e){}if(active){openProtectedBlockerAction('clearAll');return}performClearAll()}
-function performClearAll(){if(confirm('Apagar todos os registros, configurações e sites bloqueados deste aparelho? Se a sincronização estiver ativa, a limpeza também será salva na sua conta.')){data=clone(defaults);localStorage.setItem(KEY,JSON.stringify(data));setBlockedSitesFromImport([],true);persist();renderAll();go('home');showWelcome()}}
+function clearAll(){let active=false;try{active=hasNativeBlocker()&&(window.RitmoAndroid.isVpnActive()||!!protectionState()?.detector)}catch(e){}if(active){openProtectedBlockerAction('clearAll');return}performClearAll()}
+function performClearAll(){if(confirm('Apagar todos os registros, configurações e sites bloqueados deste aparelho? Se a sincronização estiver ativa, a limpeza também será salva na sua conta.')){try{window.RitmoAndroid?.resetDetections?.()}catch(e){}data=clone(defaults);localStorage.setItem(KEY,JSON.stringify(data));setBlockedSitesFromImport([],true);persist();renderAll();go('home');showWelcome()}}
 function openUrge(){renderUrgeActions();resetTimer();openModal('urgeModal')}
 function renderUrgeActions(){const acts=[data.plan.action1,data.plan.action2,data.plan.action3].filter(Boolean);urgeActions.innerHTML=acts.map((a,i)=>`<div class="item"><div class="main"><b>${i+1}. ${esc(a)}</b></div></div>`).join('')||'<div class="item"><div class="main">Defina alternativas no seu plano.</div></div>'}
 function toggleTimer(){if(timerId){clearInterval(timerId);timerId=null;timerBtn.textContent='Continuar'}else{timerId=setInterval(()=>{timerLeft--;renderTimer();if(timerLeft<=0){clearInterval(timerId);timerId=null;timerBtn.textContent='Concluído';if(navigator.vibrate)navigator.vibrate([150,100,150])}},1000);timerBtn.textContent='Pausar'}}
@@ -351,8 +359,8 @@ function streak(target){let n=0,d=new Date();for(let i=0;i<730;i++){const day=ym
 function weekGoodDays(){if(!data.profile.lastDate)return 0;return Math.min(7,daysSinceLast())}
 function renderHome(){const days=daysSinceLast(),good=weekGoodDays();mainDays.textContent=days;mainSince.textContent=data.profile.lastDate?'Desde '+data.profile.lastDate.split('-').reverse().join('/'):'Defina sua data de referência.';weekProgress.textContent=good+'/7';weekBar.style.width=(good/7*100)+'%';modePill.textContent=data.plan.mode==='abstinence'?'Meta zero':'Redução gradual';actionView.textContent=data.plan.action1||'Defina uma ação para mudar o foco.';phrase.textContent=days===0?'O começo também conta.':days===1?'Primeiro dia completo. Continue.':days<7?'Você está construindo uma sequência.':days<30?'Continue protegendo o que já construiu.':'Seu progresso já tem história. Continue.';renderRecent()}
 function renderRecent(){const arr=[...data.logs].sort((a,b)=>(b.date+b.createdAt).localeCompare(a.date+a.createdAt)).slice(0,3);recent.innerHTML=arr.length?arr.map(logItem).join(''):'<div class="card"><span class="muted">Nenhum registro ainda.</span></div>'}
-function logItem(x){const names={success:'Dentro da meta',slip:'Deslize',urge:'Vontade superada'},t={both:'Conteúdo e hábito',a:'Conteúdo',b:'Hábito',none:'—'},auto=x.auto?' · Automático':'';return `<div class="item"><div class="main"><b>${names[x.type]||x.type} · ${x.date.split('-').reverse().join('/')}${auto}</b><p>${t[x.target]||'—'}${x.trigger?' · '+esc(x.trigger):''}${x.feeling?' · '+esc(x.feeling):''}</p></div><button class="close" onclick="removeLog(${x.id})">×</button></div>`}
-function renderHistory(){const arr=[...data.logs].sort((a,b)=>(b.date+b.createdAt).localeCompare(a.date+a.createdAt));history.innerHTML=arr.length?arr.map(logItem).join(''):'<div class="card"><span class="muted">Nenhum registro ainda.</span></div>'}
+function logItem(x){const names={success:'Dentro da meta',slip:'Deslize',urge:'Vontade superada'},t={both:'Conteúdo e hábito',a:'Conteúdo',b:'Hábito',none:'—'},auto=x.auto?' · Automático':'';return `<div class="item"><div class="main"><b>${names[x.type]||x.type} · ${x.detectedAt?formatWhen(x.detectedAt):x.date.split('-').reverse().join('/')}${auto}</b><p>${t[x.target]||'—'}${x.trigger?' · '+esc(x.trigger):''}${x.feeling?' · '+esc(x.feeling):''}</p></div><button class="close" onclick="removeLog(${x.id})">×</button></div>`}
+function renderHistory(){const arr=[...data.logs].sort((a,b)=>(b.date+b.createdAt).localeCompare(a.date+a.createdAt));historyList.innerHTML=arr.length?arr.map(logItem).join(''):'<div class="card"><span class="muted">Nenhum registro ainda.</span></div>'}
 function renderPlan(){planMode.value=data.plan.mode;goalA.value=data.plan.goalA;goalB.value=data.plan.goalB;reason.value=data.plan.reason;action1.value=data.plan.action1;action2.value=data.plan.action2;action3.value=data.plan.action3}
 function uniqueLogDays(){return [...new Set(data.logs.map(x=>x.date).filter(Boolean))]}
 function slipDayCount(){return new Set(data.logs.filter(x=>x.type==='slip').map(x=>x.date)).size}
@@ -429,7 +437,48 @@ function renderUnlockedBlockedSites(){
   meta.textContent=q?`${filtered.length} resultado(s) · mostrando até ${limit}`:`${blockedSitesCache.length} site(s) protegido(s) · mostrando até ${limit}. Use a busca para encontrar outros.`;
   list.innerHTML=visible.length?visible.map(s=>`<div class="site-row"><div class="main"><b>🚫 ${esc(s)}</b><div class="tiny">Inclui subdomínios</div></div><button class="close" onclick='removeBlockedDomain(${JSON.stringify(s)})'>×</button></div>`).join(''):'<div class="blocked-list-empty"><b>Nenhum domínio encontrado</b><div class="tiny">Tente outra busca.</div></div>';
 }
+function occurrenceList(){try{return window.RitmoAndroid&&window.RitmoAndroid.getOccurrences?JSON.parse(window.RitmoAndroid.getOccurrences()||'[]'):[]}catch(e){return []}}
+function formatWhen(ts){return new Date(ts).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})}
+/* Leva as respostas "Sim" (dadas no app, na notificação ou na janela) ao histórico, sempre com a data da detecção. */
+function syncOccurrences(){
+  const box=document.getElementById('pendingBox');if(!box)return;
+  const all=occurrenceList(),pending=all.filter(o=>o.state==='P').sort((a,b)=>a.detectedAt-b.detectedAt);
+  box.classList.toggle('hide',!pending.length);
+  pendingList.innerHTML=pending.map(o=>`<div class="item"><div class="main"><b>${esc(o.domain)}</b><p>Detectado em ${formatWhen(o.detectedAt)}</p><div class="row" style="margin-top:8px"><button class="btn danger" onclick="answerOccurrence('${o.id}',true)">Sim</button><button class="btn" onclick="answerOccurrence('${o.id}',false)">Não</button></div></div></div>`).join('');
+  if(cloudLoading||(hasFirebaseBridge()&&!currentUser))return;
+  const owner=currentUser?currentUser.uid:'';let changed=false;
+  all.filter(o=>o.state==='Y'&&(!o.owner||o.owner===owner)).forEach(o=>{
+    const id=Number(o.id);
+    if(!data.logs.some(x=>x.id===id)){
+      const when=new Date(o.detectedAt),date=ymd(when);
+      data.logs=data.logs.filter(x=>!(x.auto&&x.type==='success'&&x.date===date));
+      data.logs.push({id,type:'slip',date,target:'both',trigger:'Tentativa detectada',intensity:0,feeling:'',notes:'Domínio: '+o.domain,domain:o.domain,detectedAt:o.detectedAt,createdAt:when.toISOString()});
+      if(!data.profile.lastDate||date>=data.profile.lastDate){data.profile.lastDate=date;data.profile.setupDone=true}
+      changed=true;
+    }
+    if(!o.owner&&owner)window.RitmoAndroid.setOccurrenceOwner(o.id,owner);
+  });
+  if(changed){persist();renderAll()}
+}
+function answerOccurrence(id,relapsed){window.RitmoAndroid.answerOccurrence(id,relapsed);syncOccurrences()}
+function protectionState(){try{return window.RitmoAndroid&&window.RitmoAndroid.getProtectionState?JSON.parse(window.RitmoAndroid.getProtectionState()):null}catch(e){return null}}
+function renderDetector(){
+  const box=document.getElementById('detectorControls'),s=protectionState();if(!box)return;box.classList.toggle('hide',!s);if(!s)return;
+  detectorEnabled.checked=s.detector;alertNotify.checked=s.notify;alertWindow.checked=s.window;
+  detectorStatus.textContent=s.detector?(s.running?'Ativado':'Ligado, mas a VPN está parada'):'Desativado';
+  notifyStatus.textContent=s.notify&&!s.notificationsAllowed?'Permita as notificações do Ritmo no Android.':'Fica até você responder.';
+  windowStatus.textContent=s.window&&!s.overlayAllowed?'Falta a permissão “Sobrepor a outros apps”.':'Pergunta sobre outros aplicativos.';
+  privateDnsWarning.classList.toggle('hide',!s.privateDns);
+}
+function toggleDetector(){
+  const on=detectorEnabled.checked;
+  if(!on&&data.settings.blockerPin){detectorEnabled.checked=true;openProtectedBlockerAction('detectorOff');return}
+  window.RitmoAndroid.setDetectorEnabled(on);setTimeout(refreshNativeBlocker,700);
+}
+function setAlertOption(name,on){window.RitmoAndroid.setAlertOption(name,on);setTimeout(refreshNativeBlocker,500)}
+setInterval(()=>{if(!document.hidden&&occurrenceList().length)syncOccurrences()},3000);
 function refreshNativeBlocker(){
+  syncOccurrences();renderDetector();
   const card=document.getElementById('nativeBlockerCard');if(!card)return;
   const status=document.getElementById('nativeVpnStatus'),btn=document.getElementById('nativeVpnButton'),list=document.getElementById('blockedSitesList');
   if(!hasNativeBlocker()){
@@ -438,7 +487,7 @@ function refreshNativeBlocker(){
   }
   let active=false,sites=[];try{active=!!window.RitmoAndroid.isVpnActive();sites=JSON.parse(window.RitmoAndroid.getBlockedSites()||'[]')}catch(e){}
   blockedSitesCache=Array.isArray(sites)?sites:[];
-  status.textContent=active?'Ativada • DNS preciso':'Desativada';status.className='native-status '+(active?'on':'off');btn.textContent=active?'Desativar proteção':'Ativar proteção';btn.classList.toggle('danger',active);btn.classList.toggle('primary',!active);
+  status.textContent=active?'Ativado':'Desativado';status.className='native-status '+(active?'on':'off');btn.textContent=active?'Desativar proteção':'Ativar proteção';btn.classList.toggle('danger',active);btn.classList.toggle('primary',!active);
   renderBlockedSitesPrivacy();
 }
 function updateBlockerPinUi(){const b=document.getElementById('blockerPinButton'),s=document.getElementById('blockerPinStatus');if(!b||!s)return;const set=!!data.settings.blockerPin;b.textContent=set?'Alterar PIN':'Criar PIN';s.textContent=set?'PIN configurado. Ele protege a visualização da lista e, com 10 segundos de espera, a desativação, remoção de sites e limpeza de dados.':'Crie um PIN para proteger a lista e dificultar a desativação e a remoção de sites.'}
@@ -448,13 +497,13 @@ function saveBlockerPin(){const oldPin=String(data.settings.blockerPin||''),curr
 function startNativeProtection(){if(!hasNativeBlocker())return;try{window.RitmoAndroid.requestVpnPermission();setTimeout(refreshNativeBlocker,700)}catch(e){alert('Não foi possível ativar a proteção.')}}
 function toggleNativeBlocker(){if(!hasNativeBlocker())return;try{const active=!!window.RitmoAndroid.isVpnActive();if(active){openProtectedBlockerAction('disable');return}if(!data.settings.blockerPin){openBlockerPinSetup({type:'enable'});return}startNativeProtection()}catch(e){alert('Não foi possível alterar a proteção.')}}
 function addBlockedDomain(){if(!hasNativeBlocker())return;const el=document.getElementById('blockedDomainInput'),v=(el.value||'').trim();if(!v){alert('Digite um domínio, por exemplo instagram.com.');return}try{const ok=window.RitmoAndroid.addBlockedSite(v);if(!ok){alert('Use um domínio válido, por exemplo instagram.com.');return}el.value='';refreshNativeBlocker()}catch(e){alert('Não foi possível adicionar este domínio.')}}
-function removeBlockedDomain(v){if(!hasNativeBlocker())return;let active=false;try{active=!!window.RitmoAndroid.isVpnActive()}catch(e){}if(active){openProtectedBlockerAction('remove',v);return}try{window.RitmoAndroid.removeBlockedSite(v);refreshNativeBlocker()}catch(e){}}
+function removeBlockedDomain(v){if(!hasNativeBlocker())return;let active=false;try{active=!!window.RitmoAndroid.isVpnActive()||!!protectionState()?.detector}catch(e){}if(active){openProtectedBlockerAction('remove',v);return}try{window.RitmoAndroid.removeBlockedSite(v);refreshNativeBlocker()}catch(e){}}
 function openProtectedBlockerAction(type,value=''){if(!data.settings.blockerPin){openBlockerPinSetup({type,value});return}protectedBlockerAction={type,value};protectedReady=false;if(protectedCountdown){clearInterval(protectedCountdown);protectedCountdown=null}blockerUnlockPin.disabled=false;blockerUnlockPin.value='';blockerUnlockButton.disabled=false;blockerUnlockButton.textContent='Confirmar PIN';blockerUnlockMsg.textContent='';const titles={disable:'Desativar proteção',remove:'Remover site bloqueado',clearAll:'Apagar todos os dados'},descs={disable:'Digite o PIN para iniciar a espera antes de desligar a VPN.',remove:'Digite o PIN para iniciar a espera antes de remover este domínio da lista.',clearAll:'Digite o PIN para iniciar a espera antes de apagar dados e sites bloqueados.'};blockerProtectedTitle.textContent=titles[type]||'Confirmar ação';blockerProtectedDesc.textContent=descs[type]||'Digite o PIN da proteção.';openModal('blockerProtectedModal')}
 function cancelProtectedBlockerAction(){if(protectedCountdown){clearInterval(protectedCountdown);protectedCountdown=null}protectedReady=false;protectedBlockerAction=null;blockerUnlockPin.disabled=false;closeModal('blockerProtectedModal')}
 function confirmProtectedBlockerAction(){if(!protectedBlockerAction)return;if(protectedReady){executeProtectedBlockerAction();return}const p=blockerUnlockPin.value.replace(/\D/g,'');if(p!==String(data.settings.blockerPin||'')){blockerUnlockMsg.textContent='PIN incorreto.';return}blockerUnlockPin.disabled=true;blockerUnlockButton.disabled=true;let seconds=10;blockerUnlockMsg.textContent='PIN correto. Aguarde '+seconds+' segundos...';protectedCountdown=setInterval(()=>{seconds--;if(seconds<=0){clearInterval(protectedCountdown);protectedCountdown=null;protectedReady=true;blockerUnlockButton.disabled=false;blockerUnlockButton.textContent='Confirmar ação agora';blockerUnlockMsg.textContent='A pausa terminou. Toque novamente para confirmar.'}else blockerUnlockMsg.textContent='PIN correto. Aguarde '+seconds+' segundos...'},1000)}
-function executeProtectedBlockerAction(){const action=protectedBlockerAction;if(!action)return;cancelProtectedBlockerAction();try{if(action.type==='disable'){window.RitmoAndroid.stopVpn();setTimeout(refreshNativeBlocker,700);return}if(action.type==='remove'){window.RitmoAndroid.removeBlockedSite(action.value);refreshNativeBlocker();return}if(action.type==='clearAll'){performClearAll();return}}catch(e){alert('Não foi possível concluir esta ação.')}}
+function executeProtectedBlockerAction(){const action=protectedBlockerAction;if(!action)return;cancelProtectedBlockerAction();try{if(action.type==='detectorOff'){window.RitmoAndroid.setDetectorEnabled(false);setTimeout(refreshNativeBlocker,700);return}if(action.type==='disable'){window.RitmoAndroid.stopVpn();setTimeout(refreshNativeBlocker,700);return}if(action.type==='remove'){window.RitmoAndroid.removeBlockedSite(action.value);refreshNativeBlocker();return}if(action.type==='clearAll'){performClearAll();return}}catch(e){alert('Não foi possível concluir esta ação.')}}
 function openNativeVpnSettings(){if(hasNativeBlocker())window.RitmoAndroid.openVpnSettings()}
-function showDnsHelp(){alert('Esta versão não depende da Acessibilidade. O Ritmo filtra o DNS e também resolve os domínios bloqueados para capturar seus IPs diretamente pela VPN. Isso ajuda mesmo com cache e DNS Seguro. Para manter a proteção após fechar o app, use VPN sempre ativa. Como a VPN é split-tunnel, não ative “Bloquear conexões sem VPN”.')}
+function showDnsHelp(){alert('O Ritmo usa uma VPN local que trata somente as consultas DNS; o restante do tráfego não passa por ela. O detector e o bloqueador funcionam separadamente. Não são vistos acessos feitos com DNS privado fixo, DNS seguro do navegador ou outra VPN.')}
 
 function renderAll(){logDate.value=ymd();logDate.max=ymd();renderPlan();renderHome();renderHistory();renderStats();applySettings();refreshNativeBlocker();renderAccount()}
 document.addEventListener('visibilitychange',()=>{if(document.hidden)lockBlockedSitesList(false)});window.addEventListener('pagehide',()=>lockBlockedSitesList(false));

@@ -11,8 +11,8 @@ android {
         applicationId 'com.kaua.ritmo'
         minSdk 26
         targetSdk 35
-        versionCode 13
-        versionName '2.0.0'
+        versionCode 14
+        versionName '2.1.0'
     }
 
     compileOptions {
@@ -57,7 +57,7 @@ tasks.register('prepareFlatProject') {
         drawableDir.mkdirs()
 
         copy {
-            from 'MainActivity.java', 'DnsBlockVpnService.java', 'BlocklistStore.java', 'BlockedOverlayService.java', 'BootReceiver.java'
+            from 'MainActivity.java', 'DnsBlockVpnService.java', 'BlocklistStore.java', 'BlockedOverlayService.java', 'BootReceiver.java', 'OccurrenceStore.java', 'DnsEngine.java', 'DetectionNotifier.java', 'OccurrenceActionReceiver.java'
             into javaDir
         }
 

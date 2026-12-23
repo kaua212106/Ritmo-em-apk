@@ -236,21 +236,60 @@ public final class BlocklistStore {
         mirrorPrefs(context, sites, isProtectionEnabled(context), isVpnActive(context));
     }
 
+    private static final String DETECTOR_FILE = "ritmo_detector_enabled.flag";
+    // Notificação vem ligada por padrão (arquivo marca "desligada").
+    private static final String NOTIFY_OFF_FILE = "ritmo_alert_notification_off.flag";
+    private static final String WINDOW_FILE = "ritmo_alert_window.flag";
+
+    public static boolean isDetectorEnabled(Context context) {
+        return file(context, DETECTOR_FILE).exists();
+    }
+
+    public static void setDetectorEnabled(Context context, boolean enabled) {
+        setFlag(file(context, DETECTOR_FILE), enabled);
+        if (!enabled && !isProtectionEnabled(context)) setFlag(file(context, ACTIVE_FILE), false);
+    }
+
+    public static boolean isVpnNeeded(Context context) {
+        return isProtectionEnabled(context) || isDetectorEnabled(context);
+    }
+
+    public static boolean isNotificationAlert(Context context) {
+        return !file(context, NOTIFY_OFF_FILE).exists();
+    }
+
+    public static void setNotificationAlert(Context context, boolean enabled) {
+        setFlag(file(context, NOTIFY_OFF_FILE), !enabled);
+    }
+
+    public static boolean isWindowAlert(Context context) {
+        return file(context, WINDOW_FILE).exists();
+    }
+
+    public static void setWindowAlert(Context context, boolean enabled) {
+        setFlag(file(context, WINDOW_FILE), enabled);
+    }
+
     public static boolean isBlocked(Context context, String host) {
+        return matchDomain(context, host) != null;
+    }
+
+    /** Entrada da lista que cobre o host (o próprio domínio ou um sufixo). */
+    public static synchronized String matchDomain(Context context, String host) {
         String domain = normalizeDomain(host);
-        if (domain == null) return false;
+        if (domain == null) return null;
         Set<String> sites = readSites(context);
-        if (sites.contains(domain)) return true;
+        if (sites.contains(domain)) return domain;
 
         // Em vez de percorrer toda a lista, testa apenas os sufixos possíveis:
         // a.b.exemplo.com -> b.exemplo.com -> exemplo.com
         int dot = domain.indexOf('.');
         while (dot >= 0 && dot + 1 < domain.length()) {
             String suffix = domain.substring(dot + 1);
-            if (sites.contains(suffix)) return true;
+            if (sites.contains(suffix)) return suffix;
             dot = domain.indexOf('.', dot + 1);
         }
-        return false;
+        return null;
     }
 
     public static boolean isVpnActive(Context context) {
@@ -273,7 +312,7 @@ public final class BlocklistStore {
     public static synchronized void setProtectionEnabled(Context context, boolean enabled) {
         ensureMigrated(context);
         setFlag(file(context, PROTECTION_FILE), enabled);
-        if (!enabled) setFlag(file(context, ACTIVE_FILE), false);
+        if (!enabled && !isDetectorEnabled(context)) setFlag(file(context, ACTIVE_FILE), false);
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_PROTECTION_ENABLED, enabled)

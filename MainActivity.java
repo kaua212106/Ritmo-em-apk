@@ -1,9 +1,13 @@
 package com.kaua.ritmo;
 
 import android.app.Activity;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.net.Uri;
 import android.net.VpnService;
 import android.os.Build;
@@ -160,8 +164,15 @@ public class MainActivity extends Activity {
         callJs("window.onRitmoCloudLoaded && window.onRitmoCloudLoaded(" + ok + "," + exists + "," + q(dataJson) + "," + q(sitesJson) + "," + q(message) + ");");
     }
 
+    private static final String PENDING_MODE = "pending_vpn_mode";
+
+    /** Liga o modo que aguardava a permissão de VPN e garante o serviço. */
     private void startVpnService() {
-        BlocklistStore.setProtectionEnabled(this, true);
+        String mode = cloudPrefs().getString(PENDING_MODE, "");
+        cloudPrefs().edit().remove(PENDING_MODE).apply();
+        if ("blocker".equals(mode)) BlocklistStore.setProtectionEnabled(this, true);
+        if ("detector".equals(mode)) BlocklistStore.setDetectorEnabled(this, true);
+        if (!BlocklistStore.isVpnNeeded(this)) return;
         Intent intent = new Intent(this, DnsBlockVpnService.class).setAction(DnsBlockVpnService.ACTION_START);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent);
         else startService(intent);
@@ -170,13 +181,61 @@ public class MainActivity extends Activity {
 
     private void stopVpnService() {
         BlocklistStore.setProtectionEnabled(this, false);
-        Intent intent = new Intent(this, DnsBlockVpnService.class).setAction(DnsBlockVpnService.ACTION_STOP);
-        startService(intent);
+        applyVpnState();
+    }
+
+    /** Atualiza o serviço: continua se detector ou bloqueador estiver ligado. */
+    private void applyVpnState() {
+        if (BlocklistStore.isVpnNeeded(this)) {
+            ensureBlockerRunningIfNeeded();
+        } else {
+            startService(new Intent(this, DnsBlockVpnService.class).setAction(DnsBlockVpnService.ACTION_STOP));
+        }
         refreshWebSoon();
     }
 
+    private void setDetectorInternal(boolean enabled) {
+        if (!enabled) {
+            BlocklistStore.setDetectorEnabled(this, false);
+            applyVpnState();
+            return;
+        }
+        cloudPrefs().edit().putString(PENDING_MODE, "detector").apply();
+        // Um diálogo por vez: a VPN é pedida depois da resposta sobre notificações.
+        if (!askNotificationPermission()) requestVpnPermissionNow();
+    }
+
+    private boolean askNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33 || notificationsAllowed()) return false;
+        requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7004);
+        return true;
+    }
+
+    private boolean notificationsAllowed() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        return nm != null && nm.areNotificationsEnabled();
+    }
+
+    private void requestOverlayPermission() {
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception ignored) {}
+    }
+
+    private boolean isPrivateDnsStrict() {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm == null) return false;
+        for (Network network : cm.getAllNetworks()) {
+            LinkProperties lp = cm.getLinkProperties(network);
+            if (lp != null && lp.getPrivateDnsServerName() != null) return true;
+        }
+        return false;
+    }
+
     private void ensureBlockerRunningIfNeeded() {
-        if (!BlocklistStore.isProtectionEnabled(this)) return;
+        if (!BlocklistStore.isVpnNeeded(this)) return;
         if (VpnService.prepare(this) != null) return;
         try {
             startVpnService();
@@ -184,7 +243,7 @@ public class MainActivity extends Activity {
     }
 
     private void rebuildVpnRoutesIfNeeded() {
-        if (!BlocklistStore.isProtectionEnabled(this)) return;
+        if (!BlocklistStore.isVpnNeeded(this)) return;
         if (VpnService.prepare(this) != null) return;
         try {
             Intent intent = new Intent(this, DnsBlockVpnService.class)
@@ -302,7 +361,17 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         ensureBlockerRunningIfNeeded();
+        DetectionNotifier.refresh(this);
         refreshWebSoon();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        DetectionNotifier.refresh(this);
+        refreshWebSoon();
+        if (code == 7004 && "detector".equals(cloudPrefs().getString(PENDING_MODE, ""))) {
+            requestVpnPermissionNow();
+        }
     }
 
     @Override
@@ -323,7 +392,10 @@ public class MainActivity extends Activity {
 
         if (requestCode == VPN_REQUEST) {
             if (resultCode == RESULT_OK) startVpnService();
-            else refreshWebSoon();
+            else {
+                cloudPrefs().edit().remove(PENDING_MODE).apply();
+                refreshWebSoon();
+            }
             return;
         }
 
@@ -462,7 +534,80 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isVpnActive() {
-            return BlocklistStore.isVpnActive(context);
+            return BlocklistStore.isVpnActive(context) && BlocklistStore.isProtectionEnabled(context);
+        }
+
+        @JavascriptInterface
+        public String getProtectionState() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("detector", BlocklistStore.isDetectorEnabled(context));
+                o.put("running", BlocklistStore.isVpnActive(context));
+                o.put("notify", BlocklistStore.isNotificationAlert(context));
+                o.put("window", BlocklistStore.isWindowAlert(context));
+                o.put("overlayAllowed", Settings.canDrawOverlays(context));
+                o.put("notificationsAllowed", notificationsAllowed());
+                o.put("privateDns", isPrivateDnsStrict());
+            } catch (Exception ignored) {}
+            return o.toString();
+        }
+
+        @JavascriptInterface
+        public void setDetectorEnabled(boolean enabled) {
+            runOnUiThread(() -> setDetectorInternal(enabled));
+        }
+
+        @JavascriptInterface
+        public void setAlertOption(String name, boolean enabled) {
+            runOnUiThread(() -> {
+                if ("notify".equals(name)) {
+                    BlocklistStore.setNotificationAlert(context, enabled);
+                    if (enabled) askNotificationPermission();
+                } else if ("window".equals(name)) {
+                    BlocklistStore.setWindowAlert(context, enabled);
+                    if (enabled && !Settings.canDrawOverlays(context)) requestOverlayPermission();
+                }
+                DetectionNotifier.refresh(context);
+                refreshWebSoon();
+            });
+        }
+
+        @JavascriptInterface
+        public String getOccurrences() {
+            JSONArray array = new JSONArray();
+            try {
+                for (OccurrenceStore.Occurrence item : DetectionNotifier.store(context).all()) {
+                    JSONObject o = new JSONObject();
+                    o.put("id", String.valueOf(item.id));
+                    o.put("domain", item.domain);
+                    o.put("detectedAt", item.detectedAt);
+                    o.put("state", item.state);
+                    o.put("owner", item.owner);
+                    array.put(o);
+                }
+            } catch (Exception ignored) {}
+            return array.toString();
+        }
+
+        @JavascriptInterface
+        public void answerOccurrence(String id, boolean relapsed) {
+            DetectionNotifier.answer(context, Long.parseLong(id), relapsed);
+        }
+
+        @JavascriptInterface
+        public void setOccurrenceOwner(String id, String owner) {
+            DetectionNotifier.store(context).setOwner(Long.parseLong(id), owner);
+        }
+
+        @JavascriptInterface
+        public void discardOccurrence(String id) {
+            DetectionNotifier.discard(context, Long.parseLong(id));
+        }
+
+        @JavascriptInterface
+        public void resetDetections() {
+            DetectionNotifier.clear(context);
+            runOnUiThread(() -> setDetectorInternal(false));
         }
 
         @JavascriptInterface
@@ -514,7 +659,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestVpnPermission() {
-            runOnUiThread(MainActivity.this::requestOverlayThenVpn);
+            runOnUiThread(() -> {
+                cloudPrefs().edit().putString(PENDING_MODE, "blocker").apply();
+                requestOverlayThenVpn();
+            });
         }
 
         @JavascriptInterface

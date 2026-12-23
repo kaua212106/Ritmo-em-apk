@@ -20,6 +20,7 @@ import java.util.Random;
 
 public class BlockedOverlayService extends Service {
     public static final String EXTRA_DOMAIN = "domain";
+    public static final String EXTRA_OCCURRENCE = "occurrence";
 
     private static final String[] PHRASES = {
             "Você é mais forte do que qualquer vício.",
@@ -48,17 +49,17 @@ public class BlockedOverlayService extends Service {
 
         String domain = intent == null ? "site bloqueado" : intent.getStringExtra(EXTRA_DOMAIN);
         if (domain == null || domain.trim().isEmpty()) domain = "site bloqueado";
-        showOverlay(domain);
+        long id = intent == null ? 0 : intent.getLongExtra(EXTRA_OCCURRENCE, 0);
+        // Reconstrói para que os botões apontem sempre para a ocorrência exibida.
+        removeOverlay();
+        showOverlay(domain, id);
         return START_NOT_STICKY;
     }
 
-    private void showOverlay(String domain) {
-        if (overlayView != null) {
-            if (domainText != null) domainText.setText(domain);
-            if (phraseText != null) phraseText.setText(randomPhrase());
-            return;
-        }
-
+    private void showOverlay(String domain, long occurrenceId) {
+        OccurrenceStore.Occurrence occurrence = occurrenceId == 0 ? null
+                : DetectionNotifier.store(this).find(occurrenceId);
+        boolean blocked = BlocklistStore.isProtectionEnabled(this);
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
 
         FrameLayout root = new FrameLayout(this);
@@ -79,17 +80,21 @@ public class BlockedOverlayService extends Service {
         cardParams.gravity = Gravity.CENTER;
         cardParams.leftMargin = dp(4);
         cardParams.rightMargin = dp(4);
-        root.addView(card, cardParams);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(card);
+        root.addView(scroll, cardParams);
 
         TextView shield = text("🛡️", 42, Color.rgb(31, 41, 55), true);
         shield.setGravity(Gravity.CENTER);
         card.addView(shield, matchWrap(0, 0, 0, 8));
 
-        TextView title = text("Acesso bloqueado pelo Ritmo", 23, Color.rgb(17, 24, 39), true);
+        TextView title = text(occurrence != null ? "Você recaiu?" : "Acesso bloqueado pelo Ritmo", 23, Color.rgb(17, 24, 39), true);
         title.setGravity(Gravity.CENTER);
         card.addView(title, matchWrap(0, 0, 0, 8));
 
-        TextView subtitle = text("Você tentou acessar", 14, Color.rgb(107, 114, 128), false);
+        TextView subtitle = text(occurrence == null ? "Você tentou acessar"
+                : "Tentativa em " + DetectionNotifier.when(occurrence.detectedAt)
+                + (blocked ? " (bloqueada)" : ""), 14, Color.rgb(107, 114, 128), false);
         subtitle.setGravity(Gravity.CENTER);
         card.addView(subtitle, matchWrap(0, 0, 0, 4));
 
@@ -103,7 +108,8 @@ public class BlockedOverlayService extends Service {
         card.addView(phraseText, matchWrap(0, 0, 0, 12));
 
         TextView helper = text(
-                "O Ritmo bloqueou este acesso para proteger a meta que você escolheu.",
+                occurrence == null ? "O Ritmo bloqueou este acesso para proteger a meta que você escolheu."
+                        : "Uma tentativa não significa que houve recaída. Responda com sinceridade.",
                 14,
                 Color.rgb(107, 114, 128),
                 false
@@ -112,8 +118,15 @@ public class BlockedOverlayService extends Service {
         helper.setLineSpacing(0, 1.1f);
         card.addView(helper, matchWrap(0, 0, 0, 24));
 
+        if (occurrence != null) {
+            card.addView(answerButton("Sim, recaí", Color.rgb(190, 24, 93), occurrenceId, true),
+                    matchWrap(0, 0, 0, 8));
+            card.addView(answerButton("Não", Color.rgb(21, 128, 61), occurrenceId, false),
+                    matchWrap(0, 0, 0, 8));
+        }
+
         Button openRitmo = new Button(this);
-        openRitmo.setText("Voltar ao Ritmo");
+        openRitmo.setText(occurrence == null ? "Voltar ao Ritmo" : "Abrir o Ritmo");
         openRitmo.setTextSize(16);
         openRitmo.setTextColor(Color.WHITE);
         openRitmo.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -132,7 +145,7 @@ public class BlockedOverlayService extends Service {
         ));
 
         Button close = new Button(this);
-        close.setText("Fechar aviso");
+        close.setText(occurrence == null ? "Fechar aviso" : "Responder depois");
         close.setTextSize(15);
         close.setTextColor(Color.rgb(75, 85, 99));
         close.setAllCaps(false);
@@ -164,6 +177,20 @@ public class BlockedOverlayService extends Service {
             overlayView = null;
             stopSelf();
         }
+    }
+
+    private Button answerButton(String label, int color, long id, boolean relapsed) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(makeRoundedBackground(color, dp(18)));
+        b.setOnClickListener(v -> {
+            DetectionNotifier.answer(this, id, relapsed);
+            removeOverlay();
+            stopSelf();
+        });
+        return b;
     }
 
     private TextView text(String value, int sp, int color, boolean bold) {
